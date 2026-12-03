@@ -1,0 +1,99 @@
+#!/bin/sh
+# Example init program for mitos, in POSIX shell. Install it as
+# ~/.config/mitos/init (executable); any language works, as long as it writes
+# the commands to $MITOS_DIR/ctl. Run it again to reload; mitos passes "start"
+# only the first time. The first command mitos rejects stops this script.
+
+cd "$MITOS_DIR" || exit 1
+exec 3> ctl
+
+# One command, as one line.
+c() {
+	printf '%s\n' "$*" >&3 || { echo "init: rejected: $*" >&2; exit 1; }
+}
+
+mod=Super
+terminal=havoc
+browser=librewolf
+
+c focus-follows-mouse 1
+c mouse-modifier $mod
+c keyboard layout=us variant=altgr-intl repeat-rate=50 repeat-delay=225
+c pointer tap=1 natural-scroll=0 dwt=1 left-handed=0 middle-emulation=0 accel=0
+c cursor Adwaita 24
+
+c border outer 2 '#121212' '#121212'
+c border inner 2 '#8F846B' '#34383C'
+c gaps 8 8
+
+# Setting the mode it already has changes nothing, so a reload repeats it.
+[ -d outputs/DP-1 ] && echo 'mode 1920x1080@100' > outputs/DP-1/ctl
+
+c bind $mod+Shift+Return spawn $terminal
+c bind $mod+w spawn $browser
+c bind $mod+n spawn caja --no-desktop
+c bind $mod+d spawn serein
+c bind $mod+p spawn mew-run -l 8 -p run:
+c bind $mod+Ctrl+v spawn \
+	'cliphist list | mew -l 8 -p clip: | cliphist decode | wl-copy'
+c bind $mod+Ctrl+l spawn swaylock -f
+c bind $mod+b spawn pkill -USR1 -x waybar
+c bind $mod+Shift+S spawn \
+	'grim -g "$(slurp)" - | wl-copy && notify-send Screenshot Taken'
+
+c bind XF86AudioRaiseVolume spawn \
+	wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+
+c bind XF86AudioLowerVolume spawn wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-
+c bind XF86AudioMute spawn wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle
+c bind XF86AudioMicMute spawn wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle
+c bind XF86AudioPlay spawn playerctl play-pause
+c bind XF86AudioNext spawn playerctl next
+c bind XF86AudioPrev spawn playerctl previous
+
+c bind $mod+Shift+C close
+c bind $mod+Shift+Q quit
+
+# The windows are columns of a strip, as in niri: h and l go left and right.
+c bind $mod+h focus-prev
+c bind $mod+l focus-next
+c bind $mod+Shift+h move-prev
+c bind $mod+Shift+l move-next
+c bind $mod+minus column-width -0.1
+c bind $mod+equal column-width +0.1
+# As in niri: f widens the column to the whole output, Shift+f covers the
+# screen, bars included.
+c bind $mod+f toggle-maximized
+c bind $mod+Shift+f toggle-fullscreen
+c bind $mod+Shift+space toggle-floating
+
+# A terminal summoned and dismissed with one key; its app ID tells it apart.
+c scratchpad term scratch $terminal -i scratch
+c bind $mod+grave toggle-scratchpad term
+
+c bind $mod+period focus-output-next
+c bind $mod+comma focus-output-prev
+c bind $mod+Shift+period move-to-output-next
+c bind $mod+Shift+comma move-to-output-prev
+
+for tag in 1 2 3 4 5 6 7 8 9; do
+	c bind $mod+$tag view-tag $tag
+	c bind $mod+Shift+$tag move-to-tag $tag
+	c bind $mod+Ctrl+$tag toggle-view $tag
+	c bind $mod+Ctrl+Shift+$tag toggle-tag $tag
+done
+
+# With the session only, not again on a reload.
+[ "$1" = start ] || exit 0
+c spawn gsettings set org.gnome.desktop.interface gtk-theme \
+	WhiteSur-Dark-Cosec-Twilight
+c spawn gsettings set org.gnome.desktop.interface color-scheme prefer-dark
+c spawn "gsettings set org.gnome.desktop.interface font-name 'Cantarell 10'"
+# Portals and other D-Bus services start in this session.
+c spawn dbus-update-activation-environment WAYLAND_DISPLAY \
+	XDG_CURRENT_DESKTOP=mitos XDG_SESSION_TYPE=wayland
+c spawn waybar
+c spawn fnott
+c spawn swayidle -w
+c spawn 'wawa fill "$HOME/Pictures/Wallpapers/73556.jpg"'
+c spawn wl-paste --type text --watch cliphist store
+c spawn wl-paste --type image --watch cliphist store

@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=mitos
+Comment=Scriptable Wayland compositor
+Exec=dbus-run-session mitos
+Type=Application
