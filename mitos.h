@@ -76,6 +76,8 @@
 #endif
 #include <xkbcommon/xkbcommon.h>
 
+#include "pointer-warp-v1-protocol.h"
+
 /* Tags 1 to 9, as in dwm: bit i of a mask is tag i + 1. */
 enum { TAG_COUNT = 9 };
 
@@ -125,6 +127,7 @@ struct mitos_server {
   struct wlr_relative_pointer_manager_v1 *relative_pointer;
   struct wlr_pointer_constraints_v1 *constraints;
   struct wlr_pointer_constraint_v1 *constraint; /* the active one, or NULL */
+  uint32_t pointer_enter_serial; /* of the last wl_pointer.enter */
   /* Layout position of the surface with the pointer when it was last under
    * the cursor; a drag that leaves it keeps getting coordinates from here. */
   double surface_x, surface_y;
@@ -402,6 +405,8 @@ void handle_new_constraint(struct wl_listener *listener, void *data);
 void handle_constraint_destroy(struct wl_listener *listener, void *data);
 void handle_keyboard_focus_change(struct wl_listener *listener, void *data);
 void handle_pointer_focus_change(struct wl_listener *listener, void *data);
+void bind_pointer_warp(struct wl_client *client, void *data, uint32_t version,
+                       uint32_t id);
 void refresh_pointer(struct mitos_server *ctx);
 void window_check_pointer(struct mitos_toplevel *window);
 #ifdef XWAYLAND

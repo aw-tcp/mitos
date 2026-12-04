@@ -295,9 +295,14 @@ void handle_keyboard_focus_change(struct wl_listener *listener, void *data) {
 }
 
 void handle_pointer_focus_change(struct wl_listener *listener, void *data) {
-  (void)data;
   struct mitos_server *ctx =
       wl_container_of(listener, ctx, pointer_focus_change);
+  struct wlr_seat_pointer_focus_change_event *event = data;
+  /* wlroots does not keep the enter serial, but takes it from the display
+   * just before this event; pointer-warp checks it. */
+  if (event->new_surface != NULL &&
+      ctx->seat->pointer_state.focused_client != NULL)
+    ctx->pointer_enter_serial = wl_display_get_serial(ctx->seat->display);
   update_constraint(ctx);
 }
 
@@ -467,6 +472,71 @@ static void select_output_at_cursor(struct mitos_server *ctx) {
     ctx->selected_output = output->data;
     state_changed(ctx);
   }
+}
+
+static void handle_warp_destroy(struct wl_client *client,
+                                struct wl_resource *resource) {
+  (void)client;
+  wl_resource_destroy(resource);
+}
+
+/* A client moves the pointer within the surface that has it, with the serial
+ * of the last enter. The point must be where that surface is under the
+ * cursor (not outside, clipped or covered) and in the region of an active
+ * confinement; a locked pointer stays put. Like a refresh, the warp is not
+ * user activity and does not move the keyboard focus. Rejected requests are
+ * ignored, as the protocol allows. */
+static void handle_warp_pointer(struct wl_client *client,
+                                struct wl_resource *resource,
+                                struct wl_resource *surface_resource,
+                                struct wl_resource *pointer_resource,
+                                wl_fixed_t x, wl_fixed_t y, uint32_t serial) {
+  (void)client;
+  struct mitos_server *ctx = wl_resource_get_user_data(resource);
+  struct wlr_seat *seat = ctx->seat;
+  struct wlr_surface *surface = wlr_surface_from_resource(surface_resource);
+  if (wlr_seat_client_from_pointer_resource(pointer_resource) == NULL ||
+      surface != seat->pointer_state.focused_surface ||
+      serial != ctx->pointer_enter_serial ||
+      ctx->cursor_mode != CURSOR_PASSTHROUGH)
+    return;
+
+  double sx = wl_fixed_to_double(x), sy = wl_fixed_to_double(y);
+  struct wlr_pointer_constraint_v1 *constraint = ctx->constraint;
+  double cx, cy;
+  if (constraint != NULL &&
+      (constraint->type == WLR_POINTER_CONSTRAINT_V1_LOCKED ||
+       !wlr_region_confine(&constraint->region, sx, sy, sx, sy, &cx, &cy)))
+    return;
+
+  double lx = ctx->surface_x + sx, ly = ctx->surface_y + sy;
+  struct wlr_surface *under;
+  double ux, uy;
+  window_at(ctx, lx, ly, &under, &ux, &uy);
+  if (under != surface || !wlr_cursor_warp(ctx->cursor, NULL, lx, ly))
+    return;
+  wlr_scene_node_set_position(&ctx->trees[TREE_DRAG]->node,
+                              (int)ctx->cursor->x, (int)ctx->cursor->y);
+  select_output_at_cursor(ctx);
+  update_pointer_focus(ctx, now_msec());
+  wlr_seat_pointer_notify_frame(seat);
+}
+
+static const struct wp_pointer_warp_v1_interface pointer_warp_impl = {
+    .destroy = handle_warp_destroy,
+    .warp_pointer = handle_warp_pointer,
+};
+
+/* The global has no state of its own: each binding gets the server. */
+void bind_pointer_warp(struct wl_client *client, void *data, uint32_t version,
+                       uint32_t id) {
+  struct wl_resource *resource =
+      wl_resource_create(client, &wp_pointer_warp_v1_interface, version, id);
+  if (resource == NULL) {
+    wl_client_post_no_memory(client);
+    return;
+  }
+  wl_resource_set_implementation(resource, &pointer_warp_impl, data, NULL);
 }
 
 /* Clients with a relative pointer (games) get every motion. A locked pointer

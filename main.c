@@ -259,6 +259,12 @@ int main(void) {
     fprintf(stderr, "mitos: failed to create pointer constraint managers\n");
     goto out;
   }
+  /* Destroyed with the display. */
+  if (wl_global_create(display, &wp_pointer_warp_v1_interface, 1, &ctx,
+                       bind_pointer_warp) == NULL) {
+    fprintf(stderr, "mitos: failed to create pointer warp manager\n");
+    goto out;
+  }
 
   struct wlr_virtual_keyboard_manager_v1 *virtual_keyboards =
       wlr_virtual_keyboard_manager_v1_create(display);
