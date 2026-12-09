@@ -16,7 +16,7 @@ mod=Super
 terminal=havoc
 browser=librewolf
 
-c focus-follows-mouse 1
+c focus-follows-mouse 0
 c mouse-modifier $mod
 c keyboard layout=us variant=altgr-intl repeat-rate=50 repeat-delay=225
 c pointer tap=1 natural-scroll=0 dwt=1 left-handed=0 middle-emulation=0 accel=0
