@@ -68,13 +68,14 @@ mitos mounts its control files at `$XDG_RUNTIME_DIR/mitos-$WAYLAND_DISPLAY` and
 gives their path to the programs it starts as `MITOS_DIR`.
 
     ctl              write commands; read the configuration, as commands
-    window           link to the focused window
+    window           link to the focused window: output's selected one
     output           link to the selected output
     events           one line for each change
     outputs/NAME/    one directory per output
       ctl            write commands; read "name value" for each file
       geometry       x y width height, in layout coordinates
       scale
+      window         link to its selected window
       tags           the tags it shows, e.g. "1 3"
     windows/ID/      one directory per window; ids are never reused
       ctl            write commands; read "name value" for each file
@@ -90,8 +91,13 @@ Reading:
 
 - A file shows what it held when it was opened. Files hold one line; a ctl
   holds one line per item.
-- `window` is missing while no window is focused or a launcher holds the
-  keyboard.
+- Each output remembers its selected window, shown on it; going back to an
+  output focuses that window again. When the selected window leaves the view
+  (another tag shown, or it was hidden, closed or moved), the window shown
+  there that was selected last takes its place: going back to a tag focuses
+  its column again. `outputs/NAME/window` is missing while the
+  output shows no window, and `window` also while a launcher holds the
+  keyboard. The output's ctl shows the id as `window ID`.
 
 Writing:
 

@@ -89,8 +89,9 @@ void clear_keyboard_focus(struct mitos_server *ctx) {
 
 /* After a launcher, locker or menu let go of the keyboard. */
 void restore_keyboard_focus(struct mitos_server *ctx) {
-  if (ctx->focused_toplevel != NULL)
-    focus_keyboard_surface(ctx, window_surface(ctx->focused_toplevel));
+  struct mitos_toplevel *focused = focused_window(ctx);
+  if (focused != NULL)
+    focus_keyboard_surface(ctx, window_surface(focused));
   else
     clear_keyboard_focus(ctx);
 }
@@ -170,12 +171,14 @@ static void end_grab(struct mitos_server *ctx) {
   if (wlr_output == NULL || wlr_output->data == NULL ||
       wlr_output->data == old)
     return;
-  window->output = wlr_output->data;
-  window->tags = window->output->visible_tags;
-  ctx->selected_output = window->output;
+  struct mitos_output *target = wlr_output->data;
+  window->output = target;
+  window->tags = target->visible_tags;
+  /* The focus follows its window; old selects another in its place. */
+  if (focused_window(ctx) == window)
+    focus_toplevel(window);
   arrange_toplevels(old);
-  arrange_toplevels(window->output);
-  repair_focus(ctx);
+  arrange_toplevels(target);
 }
 
 static void update_seat_capabilities(struct mitos_server *ctx) {
@@ -359,6 +362,16 @@ static void update_pointer_focus(struct mitos_server *ctx, uint32_t time_msec) {
   update_constraint(ctx);
 }
 
+/* The output under the cursor becomes the selected one, and the window it
+ * selected takes the focus; not while locked, behind the lock. */
+static void select_output_at_cursor(struct mitos_server *ctx) {
+  struct wlr_output *output =
+      wlr_output_layout_output_at(ctx->layout, ctx->cursor->x, ctx->cursor->y);
+  if (!ctx->locked && output != NULL && output->data != NULL &&
+      ctx->selected_output != output->data)
+    focus_output(output->data);
+}
+
 static void process_cursor_motion(struct mitos_server *ctx,
                                   uint32_t time_msec) {
   wlr_scene_node_set_position(&ctx->trees[TREE_DRAG]->node,
@@ -375,7 +388,9 @@ static void process_cursor_motion(struct mitos_server *ctx,
     struct wlr_surface *surface;
     struct mitos_toplevel *window =
         window_at(ctx, ctx->cursor->x, ctx->cursor->y, &surface, &sx, &sy);
-    if (window != NULL && window != ctx->focused_toplevel)
+    if (window == NULL)
+      select_output_at_cursor(ctx);
+    else if (window != focused_window(ctx))
       focus_toplevel(window);
   }
   /* Looked up again: a layout that follows the focus may have moved it. */
@@ -464,16 +479,6 @@ bool set_cursor_theme(struct mitos_server *ctx, const char *theme, int size) {
   return true;
 }
 
-static void select_output_at_cursor(struct mitos_server *ctx) {
-  struct wlr_output *output =
-      wlr_output_layout_output_at(ctx->layout, ctx->cursor->x, ctx->cursor->y);
-  if (output != NULL && output->data != NULL &&
-      ctx->selected_output != output->data) {
-    ctx->selected_output = output->data;
-    state_changed(ctx);
-  }
-}
-
 static void handle_warp_destroy(struct wl_client *client,
                                 struct wl_resource *resource) {
   (void)client;
@@ -517,7 +522,6 @@ static void handle_warp_pointer(struct wl_client *client,
     return;
   wlr_scene_node_set_position(&ctx->trees[TREE_DRAG]->node,
                               (int)ctx->cursor->x, (int)ctx->cursor->y);
-  select_output_at_cursor(ctx);
   update_pointer_focus(ctx, now_msec());
   wlr_seat_pointer_notify_frame(seat);
 }
@@ -564,7 +568,6 @@ static void move_cursor(struct mitos_server *ctx,
     }
   }
   wlr_cursor_move(ctx->cursor, device, dx, dy);
-  select_output_at_cursor(ctx);
   process_cursor_motion(ctx, time_msec);
 }
 
@@ -617,12 +620,16 @@ void handle_cursor_button(struct wl_listener *listener, void *data) {
                               wlr_surface_get_root_surface(surface))
                         : NULL;
 
-    if (window != NULL)
+    if (window != NULL) {
       focus_toplevel(window);
-    else if (layer != NULL &&
-             layer->current.keyboard_interactive ==
-                 ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND)
-      focus_keyboard_surface(ctx, layer->surface);
+    } else {
+      /* A click elsewhere, on a bar or the background, picks its output. */
+      select_output_at_cursor(ctx);
+      if (layer != NULL &&
+          layer->current.keyboard_interactive ==
+              ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND)
+        focus_keyboard_surface(ctx, layer->surface);
+    }
   }
   wlr_seat_pointer_notify_button(ctx->seat, event->time_msec, event->button,
                                  event->state);

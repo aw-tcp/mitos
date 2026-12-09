@@ -763,7 +763,7 @@ bool run_command(struct mitos_server *ctx, struct mitos_output *output,
 struct mitos_toplevel *target_window(struct mitos_server *ctx) {
   if (exclusive_layer_has_focus(ctx))
     return NULL;
-  return ctx->focused_toplevel;
+  return focused_window(ctx);
 }
 
 bool run_global_command(struct mitos_server *ctx, char *line) {

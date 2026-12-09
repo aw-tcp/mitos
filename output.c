@@ -42,8 +42,12 @@ static void handle_output_destroy(struct wl_listener *listener, void *data) {
   struct mitos_output *other = NULL;
   if (!wl_list_empty(&ctx->outputs))
     other = wl_container_of(ctx->outputs.next, other, link);
-  if (ctx->selected_output == entry)
+  bool was_selected = ctx->selected_output == entry;
+  struct mitos_toplevel *focused = NULL;
+  if (was_selected) {
+    focused = entry->selected;
     ctx->selected_output = other;
+  }
 
   struct mitos_toplevel *window;
   wl_list_for_each(window, &ctx->mapped_toplevels, link) {
@@ -51,8 +55,21 @@ static void handle_output_destroy(struct wl_listener *listener, void *data) {
       window_set_output(window, other);
   }
   if (other != NULL) {
+    /* The focused window keeps the focus on its new output, unless a
+     * fullscreen window there hides it (see arrange_toplevels). */
+    if (focused != NULL)
+      other->selected = focused;
     arrange_toplevels(other);
-    repair_focus(ctx);
+    /* Its selected window was not focused until now: it gets activated and
+     * takes the keyboard. */
+    if (was_selected)
+      focus_output(other);
+  } else if (focused != NULL) {
+    /* Without outputs no window has the focus. */
+    window_activate(focused, false);
+    window_update_borders(focused);
+    if (!exclusive_layer_has_focus(ctx))
+      clear_keyboard_focus(ctx);
   }
   state_changed(ctx);
 

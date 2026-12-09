@@ -32,6 +32,65 @@ static bool window_shown(struct mitos_toplevel *window) {
   return full == NULL || window == full || above_fullscreen(window, full);
 }
 
+/* The focused window: the selected one of the selected output. */
+struct mitos_toplevel *focused_window(struct mitos_server *ctx) {
+  struct mitos_output *output = ctx->selected_output;
+  return output != NULL ? output->selected : NULL;
+}
+
+/* Window, shown on output or NULL, becomes the selected window of output,
+ * and output the selected output if focus is true. If the focused window
+ * changes, the one before is deactivated and the new one activated, with
+ * the keyboard. Asked to focus, the window gets the keyboard back even if
+ * it had the focus (a launcher may have taken it). */
+void select_window(struct mitos_output *output, struct mitos_toplevel *window,
+                   bool focus) {
+  struct mitos_server *ctx = output->ctx;
+  struct mitos_toplevel *before = focused_window(ctx);
+  struct mitos_toplevel *old = output->selected;
+  output->selected = window;
+  if (window != NULL)
+    window->selected_at = ++ctx->selections;
+  if (focus)
+    ctx->selected_output = output;
+  struct mitos_toplevel *after = focused_window(ctx);
+
+  if (before != NULL && before != after) {
+    window_activate(before, false);
+    window_update_borders(before);
+  }
+  if (window != NULL && window->floating) {
+    wlr_scene_node_raise_to_top(&window->tree->node);
+    refresh_pointer(ctx);
+  }
+  if (after != NULL && (after != before || focus)) {
+    window_activate(after, true);
+    window_update_borders(after);
+    if (!exclusive_layer_has_focus(ctx))
+      focus_keyboard_surface(ctx, window_surface(after));
+  } else if (after == NULL && before != NULL &&
+             !exclusive_layer_has_focus(ctx)) {
+    clear_keyboard_focus(ctx);
+  }
+  /* The view scrolls to the selected column. */
+  if (window != old)
+    arrange_toplevels(output);
+  state_changed(ctx);
+}
+
+/* The window shown on output that was selected last, so going back to a
+ * tag finds its column again; among windows never selected, the first in
+ * the strip. NULL if output shows no window. */
+static struct mitos_toplevel *last_selected(struct mitos_output *output) {
+  struct mitos_toplevel *window, *last = NULL;
+  wl_list_for_each_reverse(window, &output->ctx->mapped_toplevels, link) {
+    if (window->output == output && window_shown(window) &&
+        (last == NULL || window->selected_at > last->selected_at))
+      last = window;
+  }
+  return last;
+}
+
 /* Only a window on screen can take the focus. */
 bool focus_window(struct mitos_toplevel *window) {
   if (!window_shown(window))
@@ -40,24 +99,20 @@ bool focus_window(struct mitos_toplevel *window) {
   return true;
 }
 
-/* Focus the window of output after (or before) the focused one in the
- * strip, stopping at its ends; without a focused window there, the first
- * (or the last). A fullscreen window keeps the focus. */
+/* Focus the window of output after (or before) its selected one in the
+ * strip, stopping at its ends; without one, the first (or the last). A
+ * fullscreen window keeps the focus. */
 void focus_next(struct mitos_output *output, bool forward) {
-  struct mitos_server *ctx = output->ctx;
   struct mitos_toplevel *full = fullscreen_window(output);
   if (full != NULL) {
-    if (ctx->focused_toplevel != full)
-      focus_toplevel(full);
+    focus_toplevel(full);
     return;
   }
 
   /* The strip goes from the end of the list to its head. */
-  struct wl_list *windows = &ctx->mapped_toplevels;
-  struct mitos_toplevel *focused = ctx->focused_toplevel;
-  struct wl_list *link = windows;
-  if (focused != NULL && focused->output == output)
-    link = &focused->link;
+  struct wl_list *windows = &output->ctx->mapped_toplevels;
+  struct mitos_toplevel *selected = output->selected;
+  struct wl_list *link = selected != NULL ? &selected->link : windows;
   for (link = forward ? link->prev : link->next; link != windows;
        link = forward ? link->prev : link->next) {
     struct mitos_toplevel *next = wl_container_of(link, next, link);
@@ -103,7 +158,7 @@ static void scroll(struct mitos_output *output) {
     if (!tiled(window, output))
       continue;
     int width = column_width(window, area.width);
-    if (window == ctx->focused_toplevel) {
+    if (window == output->selected) {
       left = length;
       right = length + width;
     }
@@ -147,9 +202,22 @@ static void scroll(struct mitos_output *output) {
 }
 
 /* Show, stack and place every window of output, then let the pointer find
- * the surface now under it and the event readers what changed. */
+ * the surface now under it and the event readers what changed. First, the
+ * selected window must be shown there: when it went out of sight (another
+ * tag, hidden, closed, moved away) the shown window selected last takes its
+ * place, and select_window arranges again. */
 void arrange_toplevels(struct mitos_output *output) {
   struct mitos_server *ctx = output->ctx;
+  struct mitos_toplevel *selected = output->selected;
+  if (selected == NULL || selected->output != output ||
+      !window_shown(selected)) {
+    struct mitos_toplevel *next = last_selected(output);
+    if (next != selected) {
+      select_window(output, next, false);
+      return;
+    }
+  }
+
   struct mitos_toplevel *full = fullscreen_window(output);
   struct mitos_toplevel *window;
 
@@ -187,13 +255,13 @@ void arrange_toplevels(struct mitos_output *output) {
   state_changed(ctx);
 }
 
-/* A new window opens right after the focused column, or at the end. */
+/* A new window opens right after the selected column, or at the end. */
 void insert_window(struct mitos_toplevel *window) {
   struct mitos_server *ctx = window->ctx;
-  struct mitos_toplevel *focused = ctx->focused_toplevel;
   struct mitos_output *output = window->output;
-  if (output != NULL && focused != NULL && tiled(focused, output))
-    wl_list_insert(focused->link.prev, &window->link);
+  struct mitos_toplevel *selected = output != NULL ? output->selected : NULL;
+  if (selected != NULL && tiled(selected, output))
+    wl_list_insert(selected->link.prev, &window->link);
   else
     wl_list_insert(&ctx->mapped_toplevels, &window->link);
 }
@@ -229,48 +297,12 @@ void set_column_width(struct mitos_toplevel *window, double width) {
     arrange_toplevels(window->output);
 }
 
-/* No window has the focus, and no surface the keyboard unless a launcher
- * holds it. */
-static void clear_focus(struct mitos_server *ctx) {
-  struct mitos_toplevel *focused = ctx->focused_toplevel;
-  ctx->focused_toplevel = NULL;
-  if (focused != NULL) {
-    window_activate(focused, false);
-    window_update_borders(focused);
-  }
-  if (!exclusive_layer_has_focus(ctx))
-    clear_keyboard_focus(ctx);
-  state_changed(ctx);
-}
-
-/* Arrange output after its tags changed, then repair the focus. A window
- * the change hid gives it to another of its output. The selected output
- * takes the focus if it shows a window; a script changing another output
- * leaves the focus where it is. */
+/* Arrange output after its tags changed. A selected window they hid
+ * gives its place to the one selected last (see arrange_toplevels); the
+ * focus moves only if output is the selected output. */
 static void retag_done(struct mitos_output *output) {
-  struct mitos_server *ctx = output->ctx;
   arrange_toplevels(output);
-
-  struct mitos_toplevel *focused = ctx->focused_toplevel;
-  bool hidden = focused != NULL && focused->output == output &&
-                !window_visible(focused, output);
-  if (hidden)
-    clear_focus(ctx);
-  if (hidden || (output == ctx->selected_output &&
-                 (focused == NULL || focused->output != output)))
-    focus_next(output, true);
   wlr_output_schedule_frame(output->wlr_output);
-}
-
-/* After a window changed output: if the focused one went out of sight,
- * under a fullscreen window, what is shown there takes the focus. */
-void repair_focus(struct mitos_server *ctx) {
-  struct mitos_toplevel *focused = ctx->focused_toplevel;
-  if (focused == NULL || focused->output == NULL || window_shown(focused))
-    return;
-  struct mitos_output *output = focused->output;
-  clear_focus(ctx);
-  focus_next(output, true);
 }
 
 void view_tag(struct mitos_output *output, uint32_t mask) {
@@ -280,51 +312,21 @@ void view_tag(struct mitos_output *output, uint32_t mask) {
   retag_done(output);
 }
 
-/* If window has the focus, a neighbour on its output gets it first. */
 void move_to_tag(struct mitos_toplevel *window, uint32_t mask) {
-  struct mitos_server *ctx = window->ctx;
   struct mitos_output *output = window->output;
   if (output == NULL || window->tags == mask)
     return;
   window->tags = mask;
-
-  if (window == ctx->focused_toplevel && (mask & output->visible_tags) == 0) {
-    struct mitos_toplevel *other;
-    struct mitos_toplevel *neighbor = NULL;
-    bool passed = false;
-
-    wl_list_for_each_reverse(other, &ctx->mapped_toplevels, link) {
-      if (other == window) {
-        passed = true;
-        continue;
-      }
-      if (!window_visible(other, output))
-        continue;
-
-      neighbor = other;
-      if (passed)
-        break;
-    }
-
-    if (neighbor != NULL)
-      focus_toplevel(neighbor);
-  }
   retag_done(output);
 }
 
 /* Asked by a command or by the client. A fullscreen window hides the others
- * of its output; if it hid the focused one, or none has the focus, it takes
- * the focus. */
+ * of its output; if it hid the selected one, it is selected instead (see
+ * arrange_toplevels). */
 void set_fullscreen(struct mitos_toplevel *window, bool fullscreen) {
   window_set_fullscreen(window, fullscreen);
-  if (window->output == NULL)
-    return;
-  arrange_toplevels(window->output);
-
-  struct mitos_toplevel *focused = window->ctx->focused_toplevel;
-  if (fullscreen && focused != window &&
-      (focused == NULL || !window_shown(focused)))
-    focus_window(window);
+  if (window->output != NULL)
+    arrange_toplevels(window->output);
 }
 
 void toggle_fullscreen(struct mitos_toplevel *window) {
@@ -360,19 +362,10 @@ struct mitos_output *next_output(struct mitos_output *output, bool forward) {
   return wl_container_of(link, output, link);
 }
 
-/* Select output and focus a window on it. Without one, no window keeps the
- * focus: the root ctl must not act on a window of another output. */
+/* Select output: the window it selected takes the focus, or none if it
+ * shows no window. */
 void focus_output(struct mitos_output *output) {
-  struct mitos_server *ctx = output->ctx;
-  ctx->selected_output = output;
-  state_changed(ctx);
-  struct mitos_toplevel *focused = ctx->focused_toplevel;
-  if (focused != NULL && focused->output == output)
-    return;
-  focus_next(output, true);
-  focused = ctx->focused_toplevel;
-  if (focused != NULL && focused->output != output)
-    clear_focus(ctx);
+  select_window(output, output->selected, true);
 }
 
 /* The window joins the visible tags of output, unless it is hidden; a
@@ -399,7 +392,6 @@ void move_to_output(struct mitos_toplevel *window,
   window_set_output(window, target);
   arrange_toplevels(target);
   retag_done(old);
-  repair_focus(window->ctx);
 }
 
 /* Out of sight on every tag until shown again. */

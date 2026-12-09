@@ -145,14 +145,15 @@ struct mitos_server {
   struct wl_list keyboards; /* struct mitos_keyboard, input.c */
   struct wl_list pointers;  /* struct mitos_pointer, input.c */
 
-  struct mitos_toplevel *focused_toplevel;
   /* An interactive move or resize, and where it started. */
   enum cursor_mode cursor_mode;
   struct mitos_toplevel *grab;
   double grab_x, grab_y;
   struct wlr_box grab_frame;
-  /* NULL only while outputs is empty; never a destroyed output. */
+  /* NULL only while outputs is empty; never a destroyed output. Its
+   * selected window is the focused one, see layout.c. */
   struct mitos_output *selected_output;
+  uint64_t selections; /* select_window calls so far, see selected_at */
 
   struct wl_list bindings;
   struct wl_list scratchpads; /* struct mitos_scratchpad, scratchpad.c */
@@ -239,6 +240,8 @@ struct mitos_output {
   uint32_t id;
   uint32_t visible_tags; /* never 0 */
   int scroll_x; /* left edge of the view in the strip, see layout.c */
+  /* Shown on this output; NULL only while it shows no window. */
+  struct mitos_toplevel *selected;
   struct wlr_scene_output *scene_output;
   struct wlr_scene_rect *background;
   struct wlr_box usable; /* layout coordinates, minus exclusive zones */
@@ -262,6 +265,9 @@ struct mitos_toplevel {
   /* Output the window belongs to; NULL while unmapped or without outputs. */
   struct mitos_output *output;
   uint32_t tags; /* 0: hidden, a scratchpad out of sight */
+  /* selections when it was last selected; 0: never. Its output selects it
+   * again when it comes back into view, see arrange_toplevels. */
+  uint64_t selected_at;
   bool fullscreen;
   bool floating; /* keeps its own frame instead of being tiled */
   bool maximized; /* its column is as wide as the output */
@@ -345,6 +351,9 @@ void handle_request_activate(struct wl_listener *listener, void *data);
 struct mitos_toplevel *fullscreen_window(struct mitos_output *output);
 bool above_fullscreen(struct mitos_toplevel *window,
                       struct mitos_toplevel *full);
+struct mitos_toplevel *focused_window(struct mitos_server *ctx);
+void select_window(struct mitos_output *output, struct mitos_toplevel *window,
+                   bool focus);
 bool focus_window(struct mitos_toplevel *window);
 void focus_next(struct mitos_output *output, bool forward);
 void arrange_toplevels(struct mitos_output *output);
@@ -359,7 +368,6 @@ void toggle_floating(struct mitos_toplevel *window);
 void toggle_maximized(struct mitos_toplevel *window);
 struct mitos_output *next_output(struct mitos_output *output, bool forward);
 void focus_output(struct mitos_output *output);
-void repair_focus(struct mitos_server *ctx);
 void window_set_output(struct mitos_toplevel *window,
                        struct mitos_output *output);
 void move_to_output(struct mitos_toplevel *window, struct mitos_output *target);

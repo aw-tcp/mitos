@@ -116,7 +116,7 @@ static void set_ring(struct wlr_scene_rect **edge, struct wlr_box box,
 
 void window_update_borders(struct mitos_toplevel *window) {
   struct mitos_server *ctx = window->ctx;
-  bool focused = window == ctx->focused_toplevel;
+  bool focused = window == focused_window(ctx);
   /* No borders when the frame was too small to inset the client. */
   bool shown = window->box.y > window->frame.y;
   const struct mitos_border *outer = &ctx->outer_border;
@@ -271,27 +271,11 @@ void window_position(struct mitos_toplevel *window) {
   window_update_borders(window);
 }
 
+/* The window is selected on its output, which becomes the selected one.
+ * Without an output it cannot be focused. */
 void focus_toplevel(struct mitos_toplevel *window) {
-  struct mitos_toplevel *previous = window->ctx->focused_toplevel;
-  window->ctx->focused_toplevel = window;
-  if (previous != NULL && previous != window) {
-    window_activate(previous, false);
-    window_update_borders(previous);
-  }
-  if (window->floating) {
-    wlr_scene_node_raise_to_top(&window->tree->node);
-    refresh_pointer(window->ctx);
-  }
   if (window->output != NULL)
-    window->ctx->selected_output = window->output;
-  window_activate(window, true);
-  window_update_borders(window);
-  if (!exclusive_layer_has_focus(window->ctx))
-    focus_keyboard_surface(window->ctx, window_surface(window));
-  /* The view scrolls to the focused column. */
-  if (previous != window && window->output != NULL)
-    arrange_toplevels(window->output);
-  state_changed(window->ctx);
+    select_window(window->output, window, true);
 }
 
 static void handle_toplevel_commit(struct wl_listener *listener, void *data) {
@@ -367,6 +351,8 @@ static void handle_toplevel_map(struct wl_listener *listener, void *data) {
   window->tags = 1u;
   window->floating = window_wants_float(window);
   claim_scratchpad(window);
+  /* A window that maps again starts over, as its client does. */
+  window->fullscreen = false;
   if (window_wants_fullscreen(window))
     window_set_fullscreen(window, true);
   if (output != NULL) {
@@ -381,13 +367,10 @@ static void handle_toplevel_map(struct wl_listener *listener, void *data) {
     arrange_toplevels(output);
   else
     wlr_scene_node_set_enabled(&window->tree->node, false);
-  /* Under a fullscreen window the focus stays on it or on its dialog. */
-  struct mitos_toplevel *focused = ctx->focused_toplevel;
+  /* Under a fullscreen window only its dialogs and the scratchpads take
+   * the focus; arrange_toplevels keeps the selection on what is shown. */
   if (full == NULL || above_fullscreen(window, full))
     focus_toplevel(window);
-  else if (focused != full &&
-           (focused == NULL || !above_fullscreen(focused, full)))
-    focus_toplevel(full);
 }
 
 static void handle_toplevel_unmap(struct wl_listener *listener, void *data) {
@@ -410,26 +393,24 @@ static void handle_toplevel_unmap(struct wl_listener *listener, void *data) {
   }
 #endif
 
-  bool was_focused = ctx->focused_toplevel == window;
-  if (was_focused)
-    ctx->focused_toplevel = NULL;
+  bool was_focused = focused_window(ctx) == window;
   if (ctx->grab == window)
     cancel_grab(ctx);
 
-  wl_list_remove(&window->link);
-  release_scratchpad(window);
   window->output = NULL;
   wlr_scene_node_set_enabled(&window->tree->node, false);
+  /* arrange_toplevels below selects another window in its place. It is not
+   * deactivated: the surface may already be reset. */
+  if (output != NULL && output->selected == window)
+    output->selected = NULL;
+  wl_list_remove(&window->link);
+  release_scratchpad(window);
   state_changed(ctx);
   if (output != NULL)
     arrange_toplevels(output);
-
-  if (was_focused) {
-    if (output != NULL)
-      focus_next(output, false);
-    if (ctx->focused_toplevel == NULL && !exclusive_layer_has_focus(ctx))
-      clear_keyboard_focus(ctx);
-  }
+  if (was_focused && focused_window(ctx) == NULL &&
+      !exclusive_layer_has_focus(ctx))
+    clear_keyboard_focus(ctx);
 #ifdef XWAYLAND
   if (window->xsurface != NULL) {
     wlr_scene_node_destroy(&window->surface_tree->node);

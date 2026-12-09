@@ -25,6 +25,7 @@ enum control_node {
   NODE_GEOMETRY,
   NODE_TAGS,
   NODE_SCALE,
+  NODE_WINDOW, /* link to the output's selected window */
   NODE_TITLE,
   NODE_APP_ID,
   NODE_PID,
@@ -74,6 +75,16 @@ static void print_tags(const struct control_target *t, FILE *f) {
 
 static void print_scale(const struct control_target *t, FILE *f) {
   fprintf(f, "%g\n", t->output->wlr_output->scale);
+}
+
+/* The id of the selected window, the target of the link; empty without
+ * one. */
+static void print_window(const struct control_target *t, FILE *f) {
+  struct mitos_toplevel *window = t->output->selected;
+  if (window != NULL)
+    fprintf(f, "%u\n", (unsigned)window->id);
+  else
+    fputc('\n', f);
 }
 
 static void print_title(const struct control_target *t, FILE *f) {
@@ -148,6 +159,7 @@ static const struct {
     [NODE_GEOMETRY] = {"geometry", OF_OUTPUT | OF_WINDOW, print_geometry},
     [NODE_TAGS] = {"tags", OF_OUTPUT | OF_WINDOW, print_tags},
     [NODE_SCALE] = {"scale", OF_OUTPUT, print_scale},
+    [NODE_WINDOW] = {"window", OF_OUTPUT, print_window},
     [NODE_TITLE] = {"title", OF_WINDOW, print_title},
     [NODE_APP_ID] = {"app_id", OF_WINDOW, print_app_id},
     [NODE_PID] = {"pid", OF_WINDOW, print_pid},
@@ -159,9 +171,13 @@ static bool has_node(enum control_kind kind, int node) {
   return (nodes[node].kinds & (1u << kind)) != 0;
 }
 
+static bool control_find(struct mitos_server *ctx, fuse_ino_t ino,
+                         struct control_target *t);
+
 /* The target of the link ino, or false if it points nowhere now. */
 static bool link_target(struct mitos_server *ctx, fuse_ino_t ino, char *buf,
                         size_t size) {
+  struct control_target t;
   int n = -1;
   if (ino == CONTROL_WINDOW) {
     struct mitos_toplevel *window = target_window(ctx);
@@ -170,6 +186,10 @@ static bool link_target(struct mitos_server *ctx, fuse_ino_t ino, char *buf,
   } else if (ino == CONTROL_OUTPUT && ctx->selected_output != NULL) {
     n = snprintf(buf, size, "outputs/%s",
                  ctx->selected_output->wlr_output->name);
+  } else if (control_find(ctx, ino, &t) && t.node == NODE_WINDOW &&
+             t.output->selected != NULL) {
+    n = snprintf(buf, size, "../../windows/%u",
+                 (unsigned)t.output->selected->id);
   }
   return n >= 0 && (size_t)n < size;
 }
@@ -356,22 +376,23 @@ static void sync_object(struct mitos_server *ctx, struct control_target *t,
 
 /* Tell the event readers what changed since the last sync, by comparing
  * what each file shows now with what it showed then. A new object only
- * reports add, a gone one del. The order goes from new to gone, so a link
- * is never announced before what it points to. */
+ * reports add, a gone one del. Windows come before outputs and the root,
+ * and gone objects last, so a link is never announced before what it
+ * points to. */
 static void sync_tree(struct mitos_server *ctx) {
   struct control_seen *s, *next;
   wl_list_for_each(s, &ctx->control_seen, link)
     s->present = false;
 
-  struct mitos_output *output;
-  wl_list_for_each(output, &ctx->outputs, link) {
-    struct control_target t = {.kind = KIND_OUTPUT, .output = output};
-    sync_object(ctx, &t, output->id);
-  }
   struct mitos_toplevel *window;
   wl_list_for_each_reverse(window, &ctx->mapped_toplevels, link) {
     struct control_target t = {.kind = KIND_WINDOW, .window = window};
     sync_object(ctx, &t, window->id);
+  }
+  struct mitos_output *output;
+  wl_list_for_each(output, &ctx->outputs, link) {
+    struct control_target t = {.kind = KIND_OUTPUT, .output = output};
+    sync_object(ctx, &t, output->id);
   }
 
   sync_root(ctx, 0, CONTROL_CTL, "ctl");
@@ -461,8 +482,8 @@ static bool control_stat(struct mitos_server *ctx, fuse_ino_t ino,
     st->st_mode = S_IFREG | 0600;
     return true;
   }
+  char target[128];
   if (ino == CONTROL_WINDOW || ino == CONTROL_OUTPUT) {
-    char target[128];
     st->st_mode = S_IFLNK | 0777;
     return link_target(ctx, ino, target, sizeof target);
   }
@@ -470,6 +491,10 @@ static bool control_stat(struct mitos_server *ctx, fuse_ino_t ino,
   struct control_target t;
   if (!control_find(ctx, ino, &t))
     return false;
+  if (t.node == NODE_WINDOW) {
+    st->st_mode = S_IFLNK | 0777;
+    return link_target(ctx, ino, target, sizeof target);
+  }
   if (t.node == NODE_CTL)
     st->st_mode = S_IFREG | 0600;
   else if (t.node != NODE_DIR)
@@ -810,8 +835,13 @@ static void control_readdir(fuse_req_t req, fuse_ino_t ino, size_t size,
                 t.kind == KIND_OUTPUT ? CONTROL_OUTPUTS : CONTROL_WINDOWS,
                 S_IFDIR);
     for (int n = NODE_DIR + 1; n < NODE_COUNT; n++) {
-      if (has_node(t.kind, n))
-        control_add(&dir, nodes[n].name, target_ino(&t, n), S_IFREG);
+      if (!has_node(t.kind, n))
+        continue;
+      fuse_ino_t node = target_ino(&t, n);
+      if (n != NODE_WINDOW)
+        control_add(&dir, nodes[n].name, node, S_IFREG);
+      else if (link_target(ctx, node, target, sizeof target))
+        control_add(&dir, nodes[n].name, node, S_IFLNK);
     }
   } else {
     fuse_reply_err(req, ENOENT);
